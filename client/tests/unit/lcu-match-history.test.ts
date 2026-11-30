@@ -3,11 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LCUService } from '../../src/main/services/lcu/lcu-service.ts'
 import { getLcuToken } from '../../src/main/services/lcu/token-loader.ts'
 
-vi.mock('axios', () => ({
-  default: {
-    get: vi.fn(),
-  },
-}))
+vi.mock('axios', () => {
+  const client = { get: vi.fn() }
+  return { default: { ...client, create: () => client } }
+})
 
 vi.mock('../../src/main/modules/logger.ts', () => ({
   default: {

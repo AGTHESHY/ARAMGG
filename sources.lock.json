@@ -1,7 +1,7 @@
 {
   "client": {
     "repository": "https://github.com/valkia/aramgg_client.git",
-    "revision": "e07cef86e7f88a16aa6046eabfc4cc7c4ab8da5a",
+    "revision": "337c16979401e16349aecb30e162846fdbf07e25",
     "directory": "client",
     "purpose": "Desktop client baseline; local modifications remain in this Git checkout"
   },
@@ -10,5 +10,10 @@
     "revision": "effcedfc769d711d207864b4c4e44015368ec601",
     "directory": "references/sona",
     "purpose": "Reference only; not imported, built or bundled"
+  },
+  "rose": {
+    "repository": "https://github.com/Alban1911/Rose.git",
+    "revision": "3b86d841220a055dcbd68d410d2c4f1c4e59379c",
+    "purpose": "Reviewed reference: manifest skin-library synchronization ported; legacy CSLOL runtime retained. LTK engine and base-skin/audio migration not imported."
   }
 }

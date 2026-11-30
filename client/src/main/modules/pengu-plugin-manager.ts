@@ -618,7 +618,7 @@ function parsePluginEntry(entryPath: string): Partial<ScannedPlugin> {
       if (author) info.author = author.includes('#') ? author : '@' + author
       if (link.startsWith('https://')) info.link = link
     }
-  } catch { }
+  } catch { /* Optional metadata may be absent. */ }
   return info
 }
 
@@ -728,9 +728,9 @@ async function findLeaguePath(): Promise<string | null> {
     if (data.associated_client && typeof data.associated_client === 'object') {
       for (const k of Object.keys(data.associated_client)) {
         if (/\(pbe\)/i.test(k)) {
-          candidates.push(path.join(k.replace(/[\\\/]$/, '')))
+          candidates.push(path.join(k.replace(/[\\/]$/, '')))
         } else {
-          candidates.unshift(path.join(k.replace(/[\\\/]$/, '')))
+          candidates.unshift(path.join(k.replace(/[\\/]$/, '')))
         }
       }
     }
@@ -740,7 +740,7 @@ async function findLeaguePath(): Promise<string | null> {
         return candidate
       }
     }
-  } catch { }
+  } catch { /* Optional metadata may be absent. */ }
 
   return null
 }

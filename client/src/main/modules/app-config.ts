@@ -1,5 +1,7 @@
 // @ts-nocheck
 import { app, globalShortcut, BrowserWindow, powerMonitor } from 'electron'
+import { showCurrentChampionGuide } from './champion-guide.ts'
+import { startTabGuideMonitor, stopTabGuideMonitor } from './tab-champion-guide.ts'
 import { getLolGameStatus } from '../screenshot.ts'
 import { registerIpcHandlers } from './ipc-handlers.ts'
 import {
@@ -16,6 +18,7 @@ import {
     getPopupWindow,
     raiseOverlayWindow,
     applyPopupWindowPreferences,
+    allowMainWindowClose,
 } from './window-manager.ts'
 import autoScreenshotService from '../auto-screenshot-service.ts'
 import { getLCUServiceInstance } from '../services/lcu/lcu-service.ts'
@@ -56,7 +59,10 @@ import {
     setChampionMonitorPhase,
 } from './champion-monitor-state.ts'
 import { getAppDataDir } from './app-paths.ts'
+import { getLcuConnectionState, observeLcuGameflow, setLcuConnectionState } from './lcu-connection-state.ts'
 import { logDiagnosticSnapshot } from './diagnostic-logger.ts'
+import { startGameDiagnostics, observeGameDiagnosticPhase, stopGameDiagnostics } from '../services/diagnostics/game-diagnostics.ts'
+import { isGameDiagnosticsEnabled } from '../services/diagnostics/diagnostic-settings.ts'
 import {
     startPerformanceMonitor,
     stopPerformanceMonitor,
@@ -161,6 +167,8 @@ export async function init({ startBackgroundServices = true } = {}) {
 
     // 注册 IPC 处理器
     registerIpcHandlers(process.env.NODE_ENV === 'development')
+    // 仅 macOS 启动按住 Tab 速查的轮询；其他平台直接返回。
+    startTabGuideMonitor()
 
     // 创建主窗口
     const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
@@ -177,6 +185,7 @@ export async function init({ startBackgroundServices = true } = {}) {
         logFile: logger.getCurrentLogFile(),
     })
     if (startBackgroundServices) {
+        startGameDiagnostics({ version: app.getVersion(), packaged: app.isPackaged })
         logDiagnosticSnapshot('startup').catch((error) => {
             logger.warn('[diagnostics] startup snapshot failed:', error.message)
         })
@@ -403,7 +412,7 @@ function getLcuDiagnosticEndpoints(phase) {
 }
 
 async function logReadOnlyGameApiDiagnostics(lcuService, phase, reason, force = false) {
-    if (!phase || gameApiDiagnosticInFlight) {
+    if (!isGameDiagnosticsEnabled() || !phase || gameApiDiagnosticInFlight) {
         return
     }
 
@@ -1022,6 +1031,7 @@ async function recoverChampionInsightForInProgress(lcuService, reason) {
         lastInProgressInsightChampionId = championId
         applyPopupWindowPreferences()
         if (!canRefreshVisiblePopup) {
+            await showCurrentChampionGuide('preference')
             return
         }
 
@@ -1267,6 +1277,7 @@ async function initGameFlowMonitor() {
         logger.debug('获取 LCU Token...')
         let currentAuth = await lcuService.getAuthToken()
         let lastAuthUrl = currentAuth?.url || lcuService.getUrl()
+        setLcuConnectionState(currentAuth ? 'connected' : 'disconnected')
 
         if (!lcuService.isActive()) {
             logger.error('LCU 连接失败！')
@@ -1285,7 +1296,7 @@ async function initGameFlowMonitor() {
         const gameSessionCoordinator = new GameSessionCoordinator()
         let lastTokenRefreshAt = Date.now()
         let websocketConnected = false
-        let websocketLastReceivedAt = 0
+        let websocketObservationRevision = 0
         let websocketReconnectAttempts = 0
         let websocketConnecting = false
         let pollInFlight = false
@@ -1294,10 +1305,12 @@ async function initGameFlowMonitor() {
         let lastDisconnectedPollAt = 0
 
         const handleGameflowPhase = async (phase, source) => {
-            if (!phase) {
+            const connectionState = observeLcuGameflow(phase, lcuService.isActive())
+            if (!connectionState.phase) {
                 return
             }
 
+            observeGameDiagnosticPhase(phase, source)
             autoScreenshotService.setGameflowPhase(phase)
             setAppUpdateGamePhase(phase)
             setChampionMonitorPhase(phase)
@@ -1435,9 +1448,10 @@ async function initGameFlowMonitor() {
             }
 
             phaseSyncGeneration = generation
+            const observationRevision = websocketObservationRevision
             try {
                 const phase = await lcuService.getGameflowPhase()
-                if (lcuGameflowMonitorStopping || generation !== lcuConnectionGeneration) return
+                if (lcuGameflowMonitorStopping || generation !== lcuConnectionGeneration || observationRevision !== websocketObservationRevision) return
                 lastPhaseValidationAt = Date.now()
                 await handleGameflowPhase(phase, source)
             } finally {
@@ -1462,7 +1476,7 @@ async function initGameFlowMonitor() {
                 const subscription = await lcuService.subscribeGameflowPhase(
                     async (phase) => {
                         if (connectionGeneration !== lcuConnectionGeneration) return
-                        websocketLastReceivedAt = Date.now()
+                        websocketObservationRevision += 1
                         await handleGameflowPhase(phase, 'websocket')
                     },
                     {
@@ -1470,14 +1484,17 @@ async function initGameFlowMonitor() {
                         onOpen: () => {
                             if (connectionGeneration !== lcuConnectionGeneration) return
                             websocketConnected = true
-                            websocketLastReceivedAt = Date.now()
+                            websocketObservationRevision += 1
+                            setLcuConnectionState('connected', getLcuConnectionState().phase)
                             websocketReconnectAttempts = 0
                             logger.info('LCU OnJsonApiEvent WebSocket 已订阅 gameflow phase')
                             void syncCurrentGameflowPhase('websocket-open', connectionGeneration)
                         },
                         onClose: (reason) => {
                             if (connectionGeneration !== lcuConnectionGeneration) return
+                            websocketObservationRevision += 1
                             websocketConnected = false
+                            setLcuConnectionState('checking')
                             lcuGameflowSubscription = null
                             if (!lcuGameflowMonitorStopping) {
                                 logger.debug(`LCU OnJsonApiEvent WebSocket 已关闭: ${reason}`)
@@ -1488,9 +1505,9 @@ async function initGameFlowMonitor() {
                             if (connectionGeneration !== lcuConnectionGeneration) return
                             logger.debug('LCU OnJsonApiEvent WebSocket 错误:', error.message)
                         },
-                        onActivity: ({ receivedAt }) => {
+                        onActivity: () => {
                             if (connectionGeneration !== lcuConnectionGeneration) return
-                            websocketLastReceivedAt = receivedAt
+                            websocketObservationRevision += 1
                         },
                     }
                 )
@@ -1502,6 +1519,7 @@ async function initGameFlowMonitor() {
 
                 if (!subscription) {
                     websocketConnected = false
+                    if (!lcuService.isActive()) setLcuConnectionState('disconnected')
                     scheduleWebSocketReconnect('lcu-auth-unavailable')
                     return
                 }
@@ -1509,6 +1527,7 @@ async function initGameFlowMonitor() {
                 lcuGameflowSubscription = subscription
             } catch (error) {
                 websocketConnected = false
+                setLcuConnectionState(lcuService.isActive() ? 'unavailable' : 'disconnected')
                 logger.debug('LCU OnJsonApiEvent WebSocket 初始化失败:', error.message)
                 scheduleWebSocketReconnect('connect-error')
             } finally {
@@ -1535,6 +1554,7 @@ async function initGameFlowMonitor() {
         lcuPollingTimer = setInterval(async () => {
             if (lcuGameflowMonitorStopping || pollInFlight) return
             pollInFlight = true
+            const pollObservationRevision = websocketObservationRevision
             try {
                 const now = Date.now()
 
@@ -1545,9 +1565,11 @@ async function initGameFlowMonitor() {
                     // stale-endpoint discovery while League is closed.
                     currentAuth = await lcuService.getAuthToken(false)
                     if (lcuGameflowMonitorStopping) return
+                    if (!currentAuth) setLcuConnectionState('disconnected')
                     lastTokenRefreshAt = now
 
                     if (currentAuth && currentAuth.url !== lastAuthUrl) {
+                        setLcuConnectionState('checking')
                         lastAuthUrl = currentAuth.url
                         websocketConnected = false
                         stopGameflowWebSocket('LCU auth endpoint changed')
@@ -1586,6 +1608,9 @@ async function initGameFlowMonitor() {
                 }
             } catch (error) {
                 logger.warn('游戏流程轮询出错:', error.message)
+                if (pollObservationRevision === websocketObservationRevision) {
+                    setLcuConnectionState(lcuService.isActive() ? 'unavailable' : 'disconnected')
+                }
             } finally {
                 pollInFlight = false
             }
@@ -1596,6 +1621,7 @@ async function initGameFlowMonitor() {
         )
     } catch (error) {
         logger.error('初始化游戏流程监控失败:', error)
+        setLcuConnectionState('unavailable')
     }
 }
 
@@ -1616,6 +1642,7 @@ async function runQuitCleanup(reason = 'app quit') {
         logger.info('自动截图服务已停止')
     }
 
+    await stopGameDiagnostics(reason)
     await logger.cleanupOldLogs(7)
 }
 
@@ -1645,6 +1672,11 @@ function registerAppEvents() {
     })
 
     app.on('before-quit', (event) => {
+        // macOS Quit & Reopen must not be blocked by the titlebar confirmation.
+        if (process.platform === 'darwin') {
+            allowMainWindowClose()
+            stopTabGuideMonitor()
+        }
         if (isAppUpdateInstallInProgress()) {
             logger.info('[app] before-quit allowed for app update install')
             return

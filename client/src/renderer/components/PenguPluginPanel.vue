@@ -118,7 +118,7 @@ const refreshStatus = async () => {
       pluginInstalled.value = result.data.pluginInstalled
       penguPath.value = result.data.penguPath || ''
     }
-  } catch (e) {
+  } catch {
     message.value = '检查状态失败'
     messageError.value = true
   }
@@ -139,7 +139,7 @@ const installPenguLoader = async () => {
       message.value = result.error || '安装失败'
       messageError.value = true
     }
-  } catch (e) {
+  } catch {
     message.value = '安装失败'
     messageError.value = true
   } finally {
@@ -161,7 +161,7 @@ const installPlugin = async () => {
       message.value = result.error || '安装失败'
       messageError.value = true
     }
-  } catch (e) {
+  } catch {
     message.value = '安装失败'
     messageError.value = true
   } finally {
@@ -182,7 +182,7 @@ const uninstallPlugin = async () => {
       message.value = result.error || '卸载失败'
       messageError.value = true
     }
-  } catch (e) {
+  } catch {
     message.value = '卸载失败'
     messageError.value = true
   }

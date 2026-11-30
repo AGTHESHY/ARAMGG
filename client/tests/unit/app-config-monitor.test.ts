@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  active: true,
   store: new Map<string, unknown>(),
   write: vi.fn(),
   phase: vi.fn(),
@@ -14,8 +15,13 @@ const mocks = vi.hoisted(() => ({
   applyPopupPreferences: vi.fn(),
   powerOn: vi.fn(),
   logError: vi.fn(),
+  startDiagnostics: vi.fn(),
+  diagnosticPhase: vi.fn(),
+  stopDiagnostics: vi.fn(),
+  allowClose: vi.fn(),
   popup: { show: vi.fn(), isVisible: () => false, isDestroyed: () => false, webContents: { send: vi.fn() } },
 }))
+vi.mock('../../src/main/modules/tab-champion-guide.ts', () => ({ startTabGuideMonitor: vi.fn(), stopTabGuideMonitor: vi.fn() }))
 vi.mock('electron', () => ({
   app: { isPackaged: false, getVersion: () => 'test', on: vi.fn(), quit: vi.fn() },
   BrowserWindow: { getAllWindows: () => [] },
@@ -38,6 +44,7 @@ vi.mock('../../src/main/modules/window-manager.ts', () => ({
   getPopupWindow: () => null, getFloatingWindow: () => null, getAugmentSidePanelWindow: () => null,
   toggleMainWindow: vi.fn(), applyPopupWindowLayout: vi.fn(), applyPopupWindowPreferences: mocks.applyPopupPreferences,
   notifyAllWindows: mocks.notify,
+  allowMainWindowClose: mocks.allowClose,
 }))
 vi.mock('../../src/main/screenshot.ts', () => ({ getLolGameStatus: async () => ({ isGameOpen: false }) }))
 vi.mock('../../src/main/modules/ipc-handlers.ts', () => ({ registerIpcHandlers: vi.fn() }))
@@ -46,8 +53,8 @@ vi.mock('../../src/main/auto-screenshot-service.ts', () => ({ default: {
   setConfig: vi.fn(), start: vi.fn(async () => true),
 } }))
 vi.mock('../../src/main/services/lcu/lcu-service.ts', () => ({ getLCUServiceInstance: () => ({
-  getAuthToken: async () => ({ url: 'https://127.0.0.1:2999' }),
-  getUrl: () => 'https://127.0.0.1:2999', isActive: () => true,
+  getAuthToken: async () => mocks.active ? { url: 'https://127.0.0.1:2999' } : null,
+  getUrl: () => 'https://127.0.0.1:2999', isActive: () => mocks.active,
   getGameflowPhase: mocks.phase, getChampSelectSnapshot: mocks.snapshot,
   subscribeGameflowPhase: mocks.subscribe,
 }) }))
@@ -59,8 +66,9 @@ vi.mock('../../src/main/app-update-service.ts', () => ({
   initializeAppUpdateService: vi.fn(), setAppUpdateInstallCleanup: vi.fn(),
   refreshAppUpdateConfig: vi.fn(async () => {}), checkForAppUpdate: vi.fn(async () => {}),
   setAppUpdateGamePhase: vi.fn(),
+  isAppUpdateInstallInProgress: () => false, shouldInstallDownloadedAppUpdateOnQuit: () => false,
 }))
-vi.mock('../../src/main/services/analytics-service.ts', () => ({ initAnalyticsService: vi.fn(async () => {}) }))
+vi.mock('../../src/main/services/analytics-service.ts', () => ({ initAnalyticsService: vi.fn(async () => {}), markAnalyticsAppCleanExit: vi.fn() }))
 vi.mock('../../src/main/services/aram/bench-recommendation.ts', () => ({
   collectAramCandidateChampionIds: () => [], getAramBenchRecommendation: () => ({}),
 }))
@@ -71,7 +79,11 @@ vi.mock('../../src/main/services/post-game-share.ts', () => ({
 }))
 vi.mock('../../src/main/modules/app-paths.ts', () => ({ getAppDataDir: () => '/tmp/isolated-monitor-test' }))
 vi.mock('../../src/main/modules/diagnostic-logger.ts', () => ({ logDiagnosticSnapshot: vi.fn(async () => {}) }))
-vi.mock('../../src/main/modules/performance-monitor.ts', () => ({ startPerformanceMonitor: vi.fn() }))
+vi.mock('../../src/main/services/diagnostics/game-diagnostics.ts', () => ({
+  startGameDiagnostics: mocks.startDiagnostics, observeGameDiagnosticPhase: mocks.diagnosticPhase,
+  stopGameDiagnostics: mocks.stopDiagnostics,
+}))
+vi.mock('../../src/main/modules/performance-monitor.ts', () => ({ startPerformanceMonitor: vi.fn(), stopPerformanceMonitor: vi.fn() }))
 vi.mock('../../src/main/modules/tray.ts', () => ({ createAppTray: vi.fn() }))
 vi.mock('../../src/main/modules/user-preferences.ts', () => ({
   shouldShowChampionDetails: () => true,
@@ -86,6 +98,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   mocks.powerOn.mockClear()
   mocks.store.clear()
+  mocks.active = true
   mocks.store.set('diagnostics.lcuHeartbeat', false)
   mocks.store.set('itemSets.autoApplyAram', false)
   mocks.write.mockImplementation((key, value) => mocks.store.set(key, value))
@@ -111,6 +124,122 @@ async function start() {
 }
 
 describe('main-process monitoring ownership', () => {
+  it('keeps unified capture disabled during release smoke initialization', async () => {
+    const { init } = await import('../../src/main/modules/app-config.ts')
+    await init({ startBackgroundServices: false })
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(mocks.startDiagnostics).not.toHaveBeenCalled()
+    expect(mocks.diagnosticPhase).not.toHaveBeenCalled()
+    expect(mocks.phase).not.toHaveBeenCalled()
+  })
+
+  it('starts one unified capture and forwards validated gameflow observations', async () => {
+    await start()
+    expect(mocks.startDiagnostics).toHaveBeenCalledExactlyOnceWith({ version: 'test', packaged: false })
+    const changed = mocks.subscribe.mock.calls[0][0]
+    await changed('ChampSelect')
+    await changed('InProgress')
+    const count = mocks.diagnosticPhase.mock.calls.length
+    await changed('UnknownPhase')
+    expect(mocks.diagnosticPhase).toHaveBeenCalledTimes(count)
+    expect(mocks.diagnosticPhase).toHaveBeenCalledWith('ChampSelect', expect.any(String))
+    expect(mocks.diagnosticPhase).toHaveBeenLastCalledWith('InProgress', expect.any(String))
+  })
+
+  it('waits for unified capture to flush before exiting the app', async () => {
+    await start()
+    let flushed!: () => void
+    mocks.stopDiagnostics.mockReturnValueOnce(new Promise<void>((resolve) => { flushed = resolve }))
+    const { app } = await import('electron')
+    const beforeQuit = vi.mocked(app.on).mock.calls.find(([name]) => name === 'before-quit')![1]
+    const event = { preventDefault: vi.fn() }
+    beforeQuit(event)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+    expect(mocks.stopDiagnostics).toHaveBeenCalledExactlyOnceWith('before-quit')
+    expect(app.quit).not.toHaveBeenCalled()
+    flushed()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(app.quit).toHaveBeenCalledOnce()
+  })
+
+  it('reports unavailable state if monitoring cannot initialize', async () => {
+    mocks.phase.mockRejectedValueOnce(new Error('isolated monitor failure'))
+    const { init } = await import('../../src/main/modules/app-config.ts')
+    await init()
+    await vi.advanceTimersByTimeAsync(2000)
+    const { getLcuConnectionState } = await import('../../src/main/modules/lcu-connection-state.ts')
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'unavailable', phase: null })
+  })
+
+  it('publishes actual idle, selection and game phases and clears them when the connection drops', async () => {
+    await start()
+    const { getLcuConnectionState } = await import('../../src/main/modules/lcu-connection-state.ts')
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'connected', phase: 'None' })
+    const [changed, options] = mocks.subscribe.mock.calls[0]
+    await changed('ChampSelect')
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'connected', phase: 'ChampSelect' })
+    await changed('InProgress')
+    const revision = getLcuConnectionState().revision
+    await changed('InProgress')
+    expect(getLcuConnectionState().revision).toBe(revision)
+    options.onClose('socket-closed')
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'checking', phase: null })
+    mocks.active = false
+    mocks.phase.mockResolvedValue(null)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'disconnected', phase: null })
+    options.onOpen()
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'connected', phase: null })
+    expect(mocks.notify).toHaveBeenCalledWith('lcu-connection-changed', expect.objectContaining({ connection: 'disconnected', phase: null }))
+  })
+
+  it('does not treat failed or malformed phase responses as connected game stages', async () => {
+    await start()
+    const { getLcuConnectionState } = await import('../../src/main/modules/lcu-connection-state.ts')
+    const changed = mocks.subscribe.mock.calls[0][0]
+    await changed('InProgress')
+    for (const invalid of [null, { errorCode: 'RPC_ERROR' }, 'UnknownPhase', 123]) {
+      await changed(invalid)
+      expect(getLcuConnectionState()).toMatchObject({ connection: 'unavailable', phase: null })
+    }
+    expect(mocks.applyPopupPreferences.mock.calls.map(([phase]) => phase)).toEqual(['None', 'InProgress'])
+    await changed('Lobby')
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'connected', phase: 'Lobby' })
+    mocks.phase.mockRejectedValueOnce(new Error('isolated polling failure'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'unavailable', phase: null })
+  })
+
+  it('discards a slow fallback response after a newer websocket phase or close', async () => {
+    mocks.subscribe.mockResolvedValue({ isConnected: () => true, close: vi.fn() })
+    await start()
+    const { getLcuConnectionState } = await import('../../src/main/modules/lcu-connection-state.ts')
+    const [changed, options] = mocks.subscribe.mock.calls[0]
+    options.onOpen()
+    await vi.advanceTimersByTimeAsync(0)
+    let finish!: (phase: string) => void
+    mocks.phase.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve }))
+    await vi.advanceTimersByTimeAsync(30000)
+    await changed('ReadyCheck')
+    finish('Lobby')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'connected', phase: 'ReadyCheck' })
+    mocks.phase.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve }))
+    await vi.advanceTimersByTimeAsync(30000)
+    options.onClose('client-closed')
+    finish('InProgress')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'checking', phase: null })
+    let fail!: (error: Error) => void
+    mocks.phase.mockReturnValueOnce(new Promise<string>((_resolve, reject) => { fail = reject }))
+    await vi.advanceTimersByTimeAsync(30000)
+    await mocks.subscribe.mock.calls.at(-1)![0]('ReadyCheck')
+    fail(new Error('obsolete poll failure'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getLcuConnectionState()).toMatchObject({ connection: 'connected', phase: 'ReadyCheck' })
+  })
+
   it('applies champion window preferences on game loading and in-progress transitions', async () => {
     await start()
     const phaseChanged = mocks.subscribe.mock.calls[0][0]

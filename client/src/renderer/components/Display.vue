@@ -103,6 +103,13 @@
                             />
                         </div>
 
+                        <div v-show="activeNav === 'history'" class="nav-section">
+                            <MatchHistoryPanel />
+                        </div>
+                        <div v-show="activeNav === 'champions'" class="nav-section">
+                            <ChampionRankingsPanel />
+                        </div>
+
                         <!-- 皮肤中心 -->
                         <div v-if="activeNav === 'skin-center'" class="nav-section">
                             <SkinCenter />
@@ -428,6 +435,8 @@ import AccountAndSharing from './AccountAndSharing.vue'
 import OverlayPreferences from './OverlayPreferences.vue'
 import ChampionMonitor from './ChampionMonitor.vue'
 import SkinCenter from './SkinCenter.vue'
+import MatchHistoryPanel from './MatchHistoryPanel.vue'
+import ChampionRankingsPanel from './ChampionRankingsPanel.vue'
 import LobbyStatsPanel from './LobbyStatsPanel.vue'
 import PenguPluginPanel from './PenguPluginPanel.vue'
 import PenguLoaderPage from './PenguLoaderPage.vue'
@@ -439,6 +448,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from './ui/select/index.js'
+import { useLcuConnectionState } from '../composables/use-lcu-connection-state.ts'
 import { useAppUpdate } from '../composables/use-app-update.ts'
 import { usePostGameShare } from '../composables/use-post-game-share.ts'
 import { electronAPI } from '../native/electron-api.ts'
@@ -467,7 +477,6 @@ import {
     Trash2,
     TrendingUp,
     User,
-    Users,
     X,
     Zap,
 } from 'lucide-vue-next'
@@ -492,11 +501,13 @@ const localeLoading = ref(false)
 const GITHUB_URL = 'https://github.com/AGTHESHY/ARAMGG'
 let removeQuitConfirmListener = null
 let removeLocaleChangedListener = null
-let removePhaseListener = null
 
-const lcuConnected = ref(false)
+const lcuState = useLcuConnectionState()
+const lcuConnected = computed(() => lcuState.value.connection === 'connected')
 
 const navItems = [
+    { id: 'history', get label() { return t('mainNavigation.history') }, icon: markRaw(ScrollText) },
+    { id: 'champions', get label() { return t('mainNavigation.champions') }, icon: markRaw(TrendingUp) },
     { id: 'aram-tools', label: '大乱斗工具', icon: markRaw(Swords) },
     { id: 'skin-center', label: '皮肤中心', icon: markRaw(Shirt) },
     { id: 'pengu-loader', label: 'Pengu Loader', icon: markRaw(Zap) },
@@ -1003,15 +1014,6 @@ const quitApp = async () => {
     }
 }
 
-const checkLcuConnection = async () => {
-    try {
-        const result = await electronAPI.lcu.getGameflowPhase()
-        lcuConnected.value = !!result?.success
-    } catch {
-        lcuConnected.value = false
-    }
-}
-
 onMounted(async () => {
     try {
         const savedNav = await electronAPI.store.get('ui.activeNavSection')
@@ -1029,8 +1031,6 @@ onMounted(async () => {
 
     void loadLocale().finally(() => loadVersionInfo())
     loadManualLolPath()
-    checkLcuConnection()
-    const lcuCheckInterval = setInterval(checkLcuConnection, 5000)
     removeQuitConfirmListener = electronAPI.events.on('quit-confirm-requested', confirmQuitApp)
     removeLocaleChangedListener = electronAPI.events.on('locale-changed', ({ locale } = {}) => {
         if (locale) {
@@ -1039,19 +1039,11 @@ onMounted(async () => {
             loadVersionInfo()
         }
     })
-    removePhaseListener = electronAPI.events.on('game-phase-changed', () => {
-        lcuConnected.value = true
-    })
+})
 
-    onBeforeUnmount(() => {
-        clearInterval(lcuCheckInterval)
-        removeQuitConfirmListener?.()
-        removeQuitConfirmListener = null
-        removeLocaleChangedListener?.()
-        removeLocaleChangedListener = null
-        removePhaseListener?.()
-        removePhaseListener = null
-    })
+onBeforeUnmount(() => {
+    removeQuitConfirmListener?.()
+    removeLocaleChangedListener?.()
 })
 </script>
 

@@ -7,6 +7,8 @@
       </div>
     </header>
 
+    <p class="runtime-compatibility" role="status">{{ t('skinRuntime.compatibility') }}</p>
+
     <nav class="skin-subnav">
       <button
         v-for="tab in subTabs"
@@ -32,11 +34,14 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import SkinBrowser from './SkinBrowser.vue'
 import SkinMods from './SkinMods.vue'
 import SkinHistory from './SkinHistory.vue'
 import SkinParty from './SkinParty.vue'
 import ClientDecorations from './ClientDecorations.vue'
+
+const { t } = useI18n()
 
 const subTabs = [
   { id: 'browser', label: '皮肤与炫彩' },
@@ -50,6 +55,14 @@ const activeTab = ref<typeof subTabs[number]['id']>('browser')
 </script>
 
 <style scoped>
+.runtime-compatibility {
+  padding: 10px 12px;
+  border: 1px solid rgba(226, 195, 132, .3);
+  color: #e6c58e;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .skin-center-panel {
   padding: 16px;
   border: 1px solid rgba(226, 195, 132, .2);

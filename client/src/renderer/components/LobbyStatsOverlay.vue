@@ -41,7 +41,6 @@ import type { ElectronEventMap } from '../../shared/ipc-contract.ts'
 import { electronAPI, hasElectronAPI } from '../native/electron-api.ts'
 
 type Payload = ElectronEventMap['lobby-stats-updated'][0]
-type Member = Payload['members'][number]
 
 const payload = ref<Payload | null>(null)
 const visible = ref(false)
