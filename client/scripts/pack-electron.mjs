@@ -215,8 +215,6 @@ async function getPackageVersion() {
 async function logPreparedClientData() {
   const localePointers = [
     ['zh-CN', 'current.json'],
-    ['en-US', 'current.en-US.json'],
-    ['zh-TW', 'current.zh-TW.json'],
   ]
 
   for (const [locale, fileName] of localePointers) {

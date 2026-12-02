@@ -25,7 +25,7 @@ const PROGRESS_LOG_INTERVAL_MS = parsePositiveInteger(
 )
 
 export const DEFAULT_CLIENT_DATA_LOCALE = 'zh-CN'
-export const SUPPORTED_CLIENT_DATA_LOCALES = ['zh-CN', 'en-US', 'zh-TW']
+export const SUPPORTED_CLIENT_DATA_LOCALES = ['zh-CN']
 
 const REQUIRED_DATA_PATHS = new Set([
   'augments.json',
